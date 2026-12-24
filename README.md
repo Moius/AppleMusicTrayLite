@@ -1,10 +1,21 @@
+<div align="center">
+
 # AppleMusicTrayLite
 
-**Minimalist Windows 11 tray companion for Microsoft Store Apple Music.**
+## Apple Music 极简托盘伴侣 | Minimalist Tray Companion for Apple Music
 
-**Windows 11 商店版 Apple Music 极简托盘伴侣。**
+[![Stars](https://img.shields.io/github/stars/Moius/AppleMusicTrayLite?style=for-the-badge&logo=github&label=STARS&color=007ec6)](https://github.com/Moius/AppleMusicTrayLite/stargazers)
+[![Release](https://img.shields.io/github/v/release/Moius/AppleMusicTrayLite?style=for-the-badge&label=RELEASE&color=007ec6)](https://github.com/Moius/AppleMusicTrayLite/releases/latest)
 
-[简体中文](#简体中文) · [English](#english)
+![Apple Music](https://img.shields.io/badge/Apple%20Music-Microsoft%20Store-FA243C?style=flat-square&logo=applemusic&logoColor=white)
+![Platform](https://img.shields.io/badge/Windows%2011-22H2%2B%20x64-0078D4?style=flat-square)
+[![Top Language](https://img.shields.io/github/languages/top/Moius/AppleMusicTrayLite?style=flat-square&logo=c&logoColor=white&color=5C6BC0)](https://github.com/Moius/AppleMusicTrayLite)
+[![Build](https://img.shields.io/github/actions/workflow/status/Moius/AppleMusicTrayLite/build.yml?style=flat-square&label=Build)](https://github.com/Moius/AppleMusicTrayLite/actions/workflows/build.yml)
+[![GitHub Downloads](https://img.shields.io/github/downloads/Moius/AppleMusicTrayLite/total?style=flat-square&label=GitHub%20Downloads&color=007ec6)](https://github.com/Moius/AppleMusicTrayLite/releases)
+
+[简体中文](#简体中文) | [English](#english)
+
+</div>
 
 ---
 
@@ -25,9 +36,10 @@
 
 ### 使用
 
-1. 从 Releases 下载 `AppleMusicTrayLite.exe` 并运行。
+1. 从 [Releases](https://github.com/Moius/AppleMusicTrayLite/releases/latest) 下载 `AppleMusicTrayLite.exe` 并运行。
 2. 最小化 Apple Music 后，右键托盘图标可管理自启或退出。
 
+> [!NOTE]
 > 首次运行如遇 Windows SmartScreen 提示，点 **「更多信息」→「仍要运行」** 即可。
 
 ### 诊断日志
@@ -76,9 +88,10 @@ Hides the main window and removes MiniPlayer's taskbar entry when opened, return
 
 ### Usage
 
-1. Download and run `AppleMusicTrayLite.exe` from Releases.
+1. Download and run `AppleMusicTrayLite.exe` from [Releases](https://github.com/Moius/AppleMusicTrayLite/releases/latest).
 2. After minimizing Apple Music, right-click the tray icon to manage startup or exit.
 
+> [!NOTE]
 > If Windows SmartScreen prompts on first run, click **"More info" → "Run anyway"**.
 
 ### Diagnostics
