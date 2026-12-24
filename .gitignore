@@ -1,0 +1,19 @@
+# Build outputs
+*.obj
+*.res
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+SHA256.txt
+
+# Temp preview images
+*_preview.png
+check*.png
+
+# Visual Studio / Editor artifacts
+.vs/
+.vscode/
+*.user
+*.suo

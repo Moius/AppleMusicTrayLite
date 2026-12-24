@@ -1,0 +1,60 @@
+name: Bug Report / 问题反馈
+description: 反馈 AppleMusicTrayLite 的兼容性或功能异常 / Report a bug or compatibility issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！为了更快定位问题，请先退出当前运行的 `AppleMusicTrayLite.exe`，然后在终端使用 `AppleMusicTrayLite.exe /debug` 复现一次，并将 `%TEMP%\AppleMusicTrayLite.log` 中的内容贴到下方（日志不包含曲目信息或个人文件路径）。
+
+  - type: input
+    id: win_version
+    attributes:
+      label: Windows 版本（运行 winver 查看）
+      placeholder: 例如：Windows 11 24H2 (Build 26100.xxxx)
+    validations:
+      required: true
+
+  - type: input
+    id: system_lang
+    attributes:
+      label: 系统显示语言 / Apple Music 界面语言
+      placeholder: 例如：简体中文 / English / 日本語
+    validations:
+      required: true
+
+  - type: input
+    id: am_version
+    attributes:
+      label: Apple Music 版本号（设置 → 应用中查看，确认是 Microsoft Store 官方版）
+      placeholder: 例如：1.1795.15106.0
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: affected_area
+    attributes:
+      label: 出现异常的功能环节
+      options:
+        - label: 主窗口最小化没有隐藏到托盘
+        - label: 点击任务栏固定的 Apple Music 图标无法拉回主窗口
+        - label: 迷你播放程序（MiniPlayer）未自动隐藏主窗口 / 未移除任务栏图标
+        - label: 迷你播放程序最小化或关闭后未拉回主窗口
+        - label: 托盘右键菜单显示或交互异常（位置 / 亚克力效果 / 缩放等）
+        - label: 其他问题
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与现象描述
+      placeholder: 简述你的操作步骤，以及实际发生了什么。
+    validations:
+      required: true
+
+  - type: textarea
+    id: debug_log
+    attributes:
+      label: /debug 诊断日志（%TEMP%\AppleMusicTrayLite.log）
+      description: 退出旧进程后运行 `AppleMusicTrayLite.exe /debug`，复现问题后把 `%TEMP%\AppleMusicTrayLite.log` 内容贴在这里。
+      render: text
