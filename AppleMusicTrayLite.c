@@ -1729,7 +1729,7 @@ static void ExitBoth(void) {
     }
 }
 
-/* ---------- WinUI 3 Acrylic Context Menu ---------- */
+/* ---------- Win11 Fluent Context Menu ---------- */
 
 typedef struct {
     UINT id;
@@ -1832,10 +1832,10 @@ static void PaintCustomMenu(HWND w, HDC screenDC) {
 
     GpBitmap *gdipBmp = NULL;
     GpGraphics *g = NULL;
-    /* PixelFormat32bppPARGB (0x000E200B) ensures exact premultiplied alpha for DWM Acrylic */
+    /* PixelFormat32bppPARGB (0x000E200B) for crisp anti-aliased Win11 Fluent rendering */
     if (GdipCreateBitmapFromScan0(g_menuW, g_menuH, g_menuW * 4, 0x000E200B, bits, &gdipBmp) == 0 &&
         gdipBmp && GdipGetImageGraphicsContext((GpImage*)gdipBmp, &g) == 0 && g) {
-        GdipGraphicsClear(g, g_menuDark ? 0x992C2C2C : 0xB8FFFFFF);
+        GdipGraphicsClear(g, g_menuDark ? 0xFF242424 : 0xFFF9F9F9);
         GdipSetSmoothingMode(g, 4);      /* SmoothingModeAntiAlias */
         GdipSetTextRenderingHint(g, 3);  /* TextRenderingHintAntiAliasGridFit */
 
@@ -1972,8 +1972,7 @@ static void PaintCustomMenu(HWND w, HDC screenDC) {
 static LRESULT CALLBACK MenuWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_NCCALCSIZE:
-        if (wp) return 0; /* Remove visible titlebar/border while keeping DWM frame for Acrylic */
-        break;
+        return 0; /* Remove visible titlebar/border while keeping DWM frame for Acrylic */
 
     case WM_NCHITTEST:
         return HTCLIENT;
@@ -2197,9 +2196,10 @@ static void ShowTrayMenu(void) {
     if (x < monRc.left) x = monRc.left;
 
     /*
-     * Use pure WS_POPUP for the compact Win11 flyout shadow instead of the wide
-     * WS_CAPTION app-window shadow, while keeping DWM Acrylic + rounded corners.
+     * Pure WS_POPUP + Win11 rounded corners + solid Fluent surface with DWMWA_CLOAK
+     * atomic reveal for zero flicker and consistent look across Windows 11 builds.
      */
+    SetForegroundWindow(g_host);
     g_menuWnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         MENU_CLASS, L"",
@@ -2209,26 +2209,36 @@ static void ShowTrayMenu(void) {
 
     if (!g_menuWnd) return;
 
-    /* Native Windows 11 Acrylic backdrop (DWMSBT_TRANSIENTWINDOW) + rounded corners */
+    BOOL noTrans = TRUE;
+    DwmSetWindowAttribute(g_menuWnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &noTrans, sizeof(noTrans));
+
+    BOOL cloak = TRUE;
+    DwmSetWindowAttribute(g_menuWnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+
     DWORD darkAttr = g_menuDark ? 1 : 0;
     HRESULT hrDark = DwmSetWindowAttribute(g_menuWnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkAttr, sizeof(darkAttr));
 
     DWORD corner = 2; /* DWMWCP_ROUND */
     HRESULT hrCorner = DwmSetWindowAttribute(g_menuWnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
 
-    DWORD backdrop = 3; /* DWMSBT_TRANSIENTWINDOW (Native Acrylic) */
-    HRESULT hrBackdrop = DwmSetWindowAttribute(g_menuWnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
+    DWORD borderCol = g_menuDark ? 0x003D3D3D : 0x00D6D6D6;
+    DwmSetWindowAttribute(g_menuWnd, 34 /* DWMWA_BORDER_COLOR */, &borderCol, sizeof(borderCol));
 
     MARGINS m = { -1, -1, -1, -1 };
     HRESULT hrFrame = DwmExtendFrameIntoClientArea(g_menuWnd, &m);
-    DebugLog(L"ShowTrayMenu lang=%s(%s) dark=%d miniOpen=%d miniTopmost=%d size=(%d,%d) pos=(%d,%d) hrDark=0x%08X hrCorner=0x%08X hrBackdrop=0x%08X hrFrame=0x%08X",
+    DebugLog(L"ShowTrayMenu lang=%s(%s) dark=%d miniOpen=%d miniTopmost=%d size=(%d,%d) pos=(%d,%d) hrDark=0x%08X hrCorner=0x%08X hrFrame=0x%08X",
              ui->code, g_uiLangSrc, (int)g_menuDark, (int)miniOpen, (int)miniTopmost, g_menuW, g_menuH, x, posY,
-             (unsigned)hrDark, (unsigned)hrCorner, (unsigned)hrBackdrop, (unsigned)hrFrame);
+             (unsigned)hrDark, (unsigned)hrCorner, (unsigned)hrFrame);
 
-    SetWindowPos(g_menuWnd, HWND_TOPMOST, x, posY, g_menuW, g_menuH, SWP_FRAMECHANGED);
-    ShowWindow(g_menuWnd, SW_SHOW);
+    SetWindowPos(g_menuWnd, HWND_TOPMOST, x, posY, g_menuW, g_menuH, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     SetForegroundWindow(g_menuWnd);
     SetFocus(g_menuWnd);
+    InvalidateRect(g_menuWnd, NULL, FALSE);
+    UpdateWindow(g_menuWnd);
+    DwmFlush();
+
+    cloak = FALSE;
+    DwmSetWindowAttribute(g_menuWnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
 }
 
 static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
