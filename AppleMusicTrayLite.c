@@ -90,6 +90,7 @@ GpStatus WINAPI GdipMeasureString(GpGraphics*, const WCHAR*, int, const GpFont*,
 #define APP_TITLE           L"Apple Music Tray Lite"
 #define HOST_CLASS          L"AppleMusicTrayLiteHost"
 #define MENU_CLASS          L"AppleMusicTrayLiteMenu"
+#define TOAST_CLASS         L"AppleMusicTrayLiteToast"
 #define MUTEX_NAME          L"Local\\AppleMusicTrayLite-v1"
 #define HIDDEN_PROP         L"AppleMusicTrayLite.Hidden.v1"
 #define APPLE_FAMILY        L"AppleInc.AppleMusicWin_nzyj5cx40ttqa"
@@ -104,6 +105,7 @@ GpStatus WINAPI GdipMeasureString(GpGraphics*, const WCHAR*, int, const GpFont*,
 
 #define TIMER_POLL          1
 #define TIMER_MINI_WAIT     2
+#define TIMER_TOAST         3
 
 #define IDM_TOGGLE          101
 #define IDM_OPEN_MINI       102
@@ -151,10 +153,12 @@ static HWND g_miniMainWnd = NULL;
 static DWORD g_miniMainPid = 0;
 
 /* Exit coordination */
-static BOOL g_exitingBoth = FALSE;
+static BOOL g_quittingApple = FALSE;
 static HWND g_closingWnd = NULL;
 static DWORD g_closingPid = 0;
 static int g_closingTicks = 0;
+static int g_closingRetries = 0;
+static BOOL g_closingFallbackSent = FALSE;
 
 /* On-demand diagnostics (/debug only; zero I/O in normal mode) */
 static BOOL g_debugLog = FALSE;
@@ -198,9 +202,11 @@ typedef struct {
     LPCWSTR exitTray;
     LPCWSTR exitBoth;
     LPCWSTR errLaunch;
+    LPCWSTR errNotInstalled;
     LPCWSTR errMini;
     LPCWSTR errStartup;
     LPCWSTR msgAlreadyRunning;
+    LPCWSTR msgRunningBg;
 } UiStrings;
 
 static const UiStrings g_uiStrings[LANG_COUNT] = {
@@ -218,9 +224,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Exit Tool",
         L"Quit Apple Music",
         L"Unable to launch Apple Music. Please make sure the official version is installed from the Microsoft Store.",
+        L"Apple Music from the Microsoft Store was not found. Please install the official version from the Microsoft Store first.",
         L"Could not open MiniPlayer automatically. Please play a song in Apple Music first or press Ctrl+Shift+M.",
         L"Unable to update the startup setting.",
-        L"AppleMusicTrayLite is already running. Please exit the current instance before launching with /debug to generate a diagnostic log."
+        L"AppleMusicTrayLite is already running. Please exit the current instance before launching with /debug to generate a diagnostic log.",
+        L"AppleMusicTrayLite is running in the background"
     },
     /* LANG_ZH_CN */
     {
@@ -236,9 +244,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"退出工具",
         L"退出 Apple Music",
         L"无法启动 Apple Music，请确认已从 Microsoft Store 安装官方版。",
+        L"未检测到 Microsoft Store 版 Apple Music，请先从 Microsoft Store 安装官方版。",
         L"未能自动打开迷你播放程序，请先在 Apple Music 中播放一首歌曲或按 Ctrl+Shift+M。",
         L"无法更新开机启动设置。",
-        L"AppleMusicTrayLite 已在运行。请先退出当前实例，再使用 /debug 启动以生成诊断日志。"
+        L"AppleMusicTrayLite 已在运行。请先退出当前实例，再使用 /debug 启动以生成诊断日志。",
+        L"AppleMusicTrayLite 已在后台运行"
     },
     /* LANG_ZH_TW */
     {
@@ -254,9 +264,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"結束工具",
         L"結束 Apple Music",
         L"無法啟動 Apple Music，請確認已從 Microsoft Store 安裝官方版。",
+        L"未偵測到 Microsoft Store 版 Apple Music，請先從 Microsoft Store 安裝官方版。",
         L"無法自動開啟迷你播放器，請先在 Apple Music 中播放一首歌曲或按 Ctrl+Shift+M。",
         L"無法更新開機啟動設定。",
-        L"AppleMusicTrayLite 已在執行。請先結束目前的執行個體，再使用 /debug 啟動以產生診斷記錄。"
+        L"AppleMusicTrayLite 已在執行。請先結束目前的執行個體，再使用 /debug 啟動以產生診斷記錄。",
+        L"AppleMusicTrayLite 已在背景執行"
     },
     /* LANG_JA */
     {
@@ -272,9 +284,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"ツールを終了",
         L"Apple Music を終了",
         L"Apple Music を起動できませんでした。Microsoft Store から公式版がインストールされていることを確認してください。",
+        L"Microsoft Store 版 Apple Music が見つかりません。先に Microsoft Store から公式版をインストールしてください。",
         L"ミニプレーヤーを自動で開けませんでした。先に Apple Music で曲を再生するか、Ctrl+Shift+M を押してください。",
         L"スタートアップ設定を更新できませんでした。",
-        L"AppleMusicTrayLite はすでに実行中です。診断ログを生成するには、現在のインスタンスを終了してから /debug 付きで起動してください。"
+        L"AppleMusicTrayLite はすでに実行中です。診断ログを生成するには、現在のインスタンスを終了してから /debug 付きで起動してください。",
+        L"AppleMusicTrayLite はバックグラウンドで実行中です"
     },
     /* LANG_KO */
     {
@@ -290,9 +304,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"도구 종료",
         L"Apple Music 종료",
         L"Apple Music을 실행할 수 없습니다. Microsoft Store에서 공식 앱이 설치되어 있는지 확인하세요.",
+        L"Microsoft Store 버전 Apple Music을 찾을 수 없습니다. 먼저 Microsoft Store에서 공식 앱을 설치하세요.",
         L"미니 플레이어를 자동으로 열 수 없습니다. 먼저 Apple Music에서 노래를 재생하거나 Ctrl+Shift+M을 누르세요.",
         L"시작 프로그램 설정을 업데이트할 수 없습니다.",
-        L"AppleMusicTrayLite가 이미 실행 중입니다. 진단 로그를 생성하려면 현재 인스턴스를 종료한 후 /debug 옵션으로 다시 실행하세요."
+        L"AppleMusicTrayLite가 이미 실행 중입니다. 진단 로그를 생성하려면 현재 인스턴스를 종료한 후 /debug 옵션으로 다시 실행하세요.",
+        L"AppleMusicTrayLite가 백그라운드에서 실행 중입니다"
     },
     /* LANG_DE */
     {
@@ -308,9 +324,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Tool beenden",
         L"Apple Music beenden",
         L"Apple Music konnte nicht gestartet werden. Bitte stelle sicher, dass die offizielle Version aus dem Microsoft Store installiert ist.",
+        L"Apple Music aus dem Microsoft Store wurde nicht gefunden. Bitte installiere zuerst die offizielle Version aus dem Microsoft Store.",
         L"Der MiniPlayer konnte nicht automatisch geöffnet werden. Spiele zuerst einen Titel in Apple Music ab oder drücke Strg+Umschalt+M.",
         L"Die Autostart-Einstellung konnte nicht aktualisiert werden.",
-        L"AppleMusicTrayLite läuft bereits. Bitte beende die aktuelle Instanz und starte sie dann mit /debug, um ein Diagnoseprotokoll zu erstellen."
+        L"AppleMusicTrayLite läuft bereits. Bitte beende die aktuelle Instanz und starte sie dann mit /debug, um ein Diagnoseprotokoll zu erstellen.",
+        L"AppleMusicTrayLite läuft im Hintergrund"
     },
     /* LANG_FR */
     {
@@ -326,9 +344,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Quitter l’outil",
         L"Quitter Apple Music",
         L"Impossible de lancer Apple Music. Veuillez vérifier que la version officielle est installée depuis le Microsoft Store.",
+        L"Apple Music du Microsoft Store est introuvable. Veuillez d’abord installer la version officielle depuis le Microsoft Store.",
         L"Impossible d’ouvrir automatiquement le mini-lecteur. Lancez d’abord un morceau dans Apple Music ou appuyez sur Ctrl+Maj+M.",
         L"Impossible de mettre à jour le paramètre de démarrage.",
-        L"AppleMusicTrayLite est déjà en cours d’exécution. Veuillez quitter l’instance actuelle avant de lancer avec /debug pour générer un journal de diagnostic."
+        L"AppleMusicTrayLite est déjà en cours d’exécution. Veuillez quitter l’instance actuelle avant de lancer avec /debug pour générer un journal de diagnostic.",
+        L"AppleMusicTrayLite s’exécute en arrière-plan"
     },
     /* LANG_ES */
     {
@@ -344,9 +364,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Salir de la herramienta",
         L"Salir de Apple Music",
         L"No se pudo abrir Apple Music. Asegúrate de tener instalada la versión oficial desde Microsoft Store.",
+        L"No se encontró Apple Music de Microsoft Store. Instala primero la versión oficial desde Microsoft Store.",
         L"No se pudo abrir el minirreproductor automáticamente. Reproduce una canción en Apple Music primero o pulsa Ctrl+Mayús+M.",
         L"No se pudo actualizar la configuración de inicio.",
-        L"AppleMusicTrayLite ya se está ejecutando. Cierra la instancia actual antes de iniciar con /debug para generar un registro de diagnóstico."
+        L"AppleMusicTrayLite ya se está ejecutando. Cierra la instancia actual antes de iniciar con /debug para generar un registro de diagnóstico.",
+        L"AppleMusicTrayLite se está ejecutando en segundo plano"
     },
     /* LANG_IT */
     {
@@ -362,9 +384,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Esci dallo strumento",
         L"Esci da Apple Music",
         L"Impossibile avviare Apple Music. Assicurati che la versione ufficiale sia installata da Microsoft Store.",
+        L"Apple Music da Microsoft Store non trovato. Installa prima la versione ufficiale da Microsoft Store.",
         L"Impossibile aprire automaticamente il Mini Player. Riproduci prima un brano in Apple Music o premi Ctrl+Maiusc+M.",
         L"Impossibile aggiornare l’impostazione di avvio automatico.",
-        L"AppleMusicTrayLite è già in esecuzione. Chiudi l’istanza corrente prima di avviare con /debug per generare un log di diagnostica."
+        L"AppleMusicTrayLite è già in esecuzione. Chiudi l’istanza corrente prima di avviare con /debug per generare un log di diagnostica.",
+        L"AppleMusicTrayLite è in esecuzione in background"
     },
     /* LANG_PT */
     {
@@ -380,9 +404,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Sair da ferramenta",
         L"Sair do Apple Music",
         L"Não foi possível iniciar o Apple Music. Verifique se a versão oficial está instalada pela Microsoft Store.",
+        L"Apple Music da Microsoft Store não encontrado. Instale primeiro a versão oficial pela Microsoft Store.",
         L"Não foi possível abrir o Minirreprodutor automaticamente. Reproduza uma música no Apple Music primeiro ou pressione Ctrl+Shift+M.",
         L"Não foi possível atualizar a configuração de inicialização.",
-        L"O AppleMusicTrayLite já está em execução. Encerre a instância atual antes de iniciar com /debug para gerar o log de diagnóstico."
+        L"O AppleMusicTrayLite já está em execução. Encerre a instância atual antes de iniciar com /debug para gerar o log de diagnóstico.",
+        L"AppleMusicTrayLite está em execução em segundo plano"
     },
     /* LANG_RU */
     {
@@ -398,9 +424,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Выйти из утилиты",
         L"Выйти из Apple Music",
         L"Не удалось запустить Apple Music. Убедитесь, что официальная версия установлена из Microsoft Store.",
+        L"Apple Music из Microsoft Store не найден. Сначала установите официальную версию из Microsoft Store.",
         L"Не удалось автоматически открыть мини-плеер. Сначала воспроизведите трек в Apple Music или нажмите Ctrl+Shift+M.",
         L"Не удалось обновить настройку автозапуска.",
-        L"AppleMusicTrayLite уже запущен. Сначала закройте текущий экземпляр, затем запустите с параметром /debug для создания журнала диагностики."
+        L"AppleMusicTrayLite уже запущен. Сначала закройте текущий экземпляр, затем запустите с параметром /debug для создания журнала диагностики.",
+        L"AppleMusicTrayLite работает в фоновом режиме"
     },
     /* LANG_NL */
     {
@@ -416,9 +444,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Hulpmiddel afsluiten",
         L"Apple Music afsluiten",
         L"Kan Apple Music niet starten. Controleer of de officiële versie via de Microsoft Store is geïnstalleerd.",
+        L"Apple Music uit de Microsoft Store is niet gevonden. Installeer eerst de officiële versie via de Microsoft Store.",
         L"Kan de minispeler niet automatisch openen. Speel eerst een nummer af in Apple Music of druk op Ctrl+Shift+M.",
         L"Kan de opstartinstelling niet bijwerken.",
-        L"AppleMusicTrayLite wordt al uitgevoerd. Sluit het huidige exemplaar af voordat je met /debug start om een diagnoselogboek te maken."
+        L"AppleMusicTrayLite wordt al uitgevoerd. Sluit het huidige exemplaar af voordat je met /debug start om een diagnoselogboek te maken.",
+        L"AppleMusicTrayLite wordt op de achtergrond uitgevoerd"
     },
     /* LANG_PL */
     {
@@ -434,9 +464,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Zamknij narzędzie",
         L"Zamknij Apple Music",
         L"Nie można uruchomić Apple Music. Upewnij się, że oficjalna wersja jest zainstalowana ze sklepu Microsoft Store.",
+        L"Nie znaleziono Apple Music ze sklepu Microsoft Store. Najpierw zainstaluj oficjalną wersję ze sklepu Microsoft Store.",
         L"Nie udało się automatycznie otworzyć miniodtwarzacza. Najpierw odtwórz utwór w Apple Music lub naciśnij Ctrl+Shift+M.",
         L"Nie można zaktualizować ustawienia autostartu.",
-        L"AppleMusicTrayLite jest już uruchomiony. Najpierw zamknij bieżącą instancję, a następnie uruchom z parametrem /debug, aby utworzyć dziennik diagnostyczny."
+        L"AppleMusicTrayLite jest już uruchomiony. Najpierw zamknij bieżącą instancję, a następnie uruchom z parametrem /debug, aby utworzyć dziennik diagnostyczny.",
+        L"AppleMusicTrayLite działa w tle"
     },
     /* LANG_TR */
     {
@@ -452,9 +484,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Aracı Kapat",
         L"Apple Music’ten Çık",
         L"Apple Music başlatılamadı. Lütfen resmi sürümün Microsoft Store’dan yüklü olduğundan emin olun.",
+        L"Microsoft Store sürümü Apple Music bulunamadı. Lütfen önce Microsoft Store’dan resmi sürümü yükleyin.",
         L"Mini Çalar otomatik olarak açılamadı. Lütfen önce Apple Music’te bir şarkı çalın veya Ctrl+Shift+M tuşlarına basın.",
         L"Başlangıç ayarı güncellenemedi.",
-        L"AppleMusicTrayLite zaten çalışıyor. Tanılama günlüğü oluşturmak için önce mevcut örneği kapatın ve /debug ile başlatın."
+        L"AppleMusicTrayLite zaten çalışıyor. Tanılama günlüğü oluşturmak için önce mevcut örneği kapatın ve /debug ile başlatın.",
+        L"AppleMusicTrayLite arka planda çalışıyor"
     },
     /* LANG_VI */
     {
@@ -470,9 +504,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Thoát công cụ",
         L"Thoát Apple Music",
         L"Không thể khởi chạy Apple Music. Vui lòng đảm bảo phiên bản chính thức đã được cài đặt từ Microsoft Store.",
+        L"Không tìm thấy Apple Music từ Microsoft Store. Vui lòng cài đặt phiên bản chính thức từ Microsoft Store trước.",
         L"Không thể tự động mở MiniPlayer. Vui lòng phát một bài hát trong Apple Music trước hoặc nhấn Ctrl+Shift+M.",
         L"Không thể cập nhật cài đặt khởi động cùng Windows.",
-        L"AppleMusicTrayLite đang chạy. Vui lòng thoát phiên bản hiện tại trước khi chạy với /debug để tạo nhật ký chẩn đoán."
+        L"AppleMusicTrayLite đang chạy. Vui lòng thoát phiên bản hiện tại trước khi chạy với /debug để tạo nhật ký chẩn đoán.",
+        L"AppleMusicTrayLite đang chạy trong nền"
     },
     /* LANG_TH */
     {
@@ -488,9 +524,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"ออกจากเครื่องมือ",
         L"ออกจาก Apple Music",
         L"ไม่สามารถเปิด Apple Music ได้ โปรดตรวจสอบว่าได้ติดตั้งเวอร์ชันทางการจาก Microsoft Store แล้ว",
+        L"ไม่พบ Apple Music จาก Microsoft Store โปรดติดตั้งเวอร์ชันทางการจาก Microsoft Store ก่อน",
         L"ไม่สามารถเปิดเครื่องเล่นขนาดเล็กโดยอัตโนมัติได้ โปรดเล่นเพลงใน Apple Music ก่อนหรือกด Ctrl+Shift+M",
         L"ไม่สามารถอัปเดตการตั้งค่าการเริ่มต้นระบบได้",
-        L"AppleMusicTrayLite กำลังทำงานอยู่ โปรดออกจากอินสแตนซ์ปัจจุบันก่อนเริ่มด้วย /debug เพื่อสร้างบันทึกการวินิจฉัย"
+        L"AppleMusicTrayLite กำลังทำงานอยู่ โปรดออกจากอินสแตนซ์ปัจจุบันก่อนเริ่มด้วย /debug เพื่อสร้างบันทึกการวินิจฉัย",
+        L"AppleMusicTrayLite กำลังทำงานในพื้นหลัง"
     },
     /* LANG_UK */
     {
@@ -506,9 +544,11 @@ static const UiStrings g_uiStrings[LANG_COUNT] = {
         L"Вийти з утиліти",
         L"Вийти з Apple Music",
         L"Не вдалося запустити Apple Music. Переконайтеся, що офіційну версію встановлено з Microsoft Store.",
+        L"Apple Music із Microsoft Store не знайдено. Спочатку встановіть офіційну версію з Microsoft Store.",
         L"Не вдалося автоматично відкрити мініпрогравач. Спочатку відтворіть трек в Apple Music або натисніть Ctrl+Shift+M.",
         L"Не вдалося оновити налаштування автозапуску.",
-        L"AppleMusicTrayLite уже запущено. Спочатку закрийте поточний екземпляр, а потім запустіть із параметром /debug для створення журналу діагностики."
+        L"AppleMusicTrayLite уже запущено. Спочатку закрийте поточний екземпляр, а потім запустіть із параметром /debug для створення журналу діагностики.",
+        L"AppleMusicTrayLite працює у фоновому режимі"
     }
 };
 
@@ -1356,8 +1396,19 @@ static DWORD FindReactivationAppleMusicPid(DWORD primaryPid) {
     CloseHandle(snap);
     return foundPid;
 }
+static BOOL IsAppleMusicStoreInstalled(void) {
+    UINT32 count = 0, bufLen = 0;
+    LONG rc = GetPackagesByPackageFamily(APPLE_FAMILY, &count, NULL, &bufLen, NULL);
+    return ((rc == ERROR_INSUFFICIENT_BUFFER || rc == ERROR_SUCCESS) && count > 0);
+}
+
 static void LaunchAppleMusic(void) {
     if (FindMainWindow() || g_launchPending > 0) return;
+    if (!IsAppleMusicStoreInstalled()) {
+        RefreshUiLanguage();
+        MessageBoxW(g_host, GetUiStrings()->errNotInstalled, APP_TITLE, MB_OK | MB_ICONWARNING);
+        return;
+    }
     HINSTANCE res = ShellExecuteW(g_host, L"open", L"explorer.exe", APPLE_AUMID_LAUNCH, NULL, SW_SHOWNORMAL);
     if ((ULONG_PTR)res > 32) {
         g_launchPending = 100; /* wait up to ~12s */
@@ -1439,7 +1490,7 @@ static void CloseMiniAndRestoreMain(HWND miniToClose) {
     g_miniPid = 0;
 
     /* Restore main window BEFORE closing MiniPlayer so Apple Music always stays alive */
-    if (!g_exitingBoth) {
+    if (!g_quittingApple) {
         RestoreMainWindow();
     }
 
@@ -1495,7 +1546,7 @@ static void MiniTick(void) {
             g_miniTabHidden = FALSE;
 
             DebugLog(L"MiniPlayer closed (hwnd=0x%p fromTray=%d)", (void*)oldMini, (int)fromTray);
-            if (!g_exitingBoth && !g_closingWnd) {
+            if (!g_quittingApple && !g_closingWnd) {
                 if (fromTray) {
                     /* Opened from tray -> return quietly to tray instead of popping main window */
                     g_miniReturnToTrayTicks = 12;
@@ -1556,7 +1607,7 @@ static void MiniTick(void) {
          * If MiniPlayer was opened directly from main window (not via tray launch sequence),
          * mark origin as main window and hide the main window straight to tray immediately.
          */
-        if (newlyAppeared && g_miniWaitTicks == 0 && !g_exitingBoth) {
+        if (newlyAppeared && g_miniWaitTicks == 0 && !g_quittingApple) {
             g_miniOpenedFromTray = FALSE;
             HWND mainW = FindMainWindow();
             if (mainW && IsWindowVisible(mainW)) {
@@ -1701,31 +1752,57 @@ static void ToggleMainWindow(void) {
     }
 }
 
-static void ExitBoth(void) {
-    g_exitingBoth = TRUE;
+static void QuitAppleMusic(void) {
+    g_quittingApple = TRUE;
     g_pendingMiniAfterLaunch = FALSE;
+    g_miniReturnToTrayTicks = 0;
     UnmaskMiniMain();
     RestoreMiniTab();
 
     if (g_closingWnd) return;
 
-    HWND w = FindMainWindow();
-    if (!w) {
-        if (!IsMiniValid()) EnumWindows(ScanMiniProc, 0);
-        w = IsMiniValid() ? g_miniWnd : NULL;
-    }
-    if (!w) {
-        DestroyWindow(g_host);
+    HWND mainW = FindMainWindow();
+    if (!IsMiniValid()) EnumWindows(ScanMiniProc, 0);
+    HWND miniW = IsMiniValid() ? g_miniWnd : NULL;
+    HWND target = mainW ? mainW : miniW;
+
+    if (!target) {
+        g_quittingApple = FALSE;
+        g_closingRetries = 0;
+        g_closingFallbackSent = FALSE;
+        g_mainHidden = NULL;
+        g_mainHiddenPid = 0;
+        g_mainCached = NULL;
+        g_mainCachedPid = 0;
+        g_miniActive = FALSE;
+        g_miniOpenedFromTray = FALSE;
+        g_miniWnd = NULL;
+        g_miniPid = 0;
+        g_miniTabHidden = FALSE;
+        g_lastReactivationPid = 0;
+        RemoveTrayIcon();
         return;
     }
 
-    if (!IsMiniPlayerTitle(w)) RestoreMainWindow();
-    if (PostMessageW(w, WM_CLOSE, 0, 0)) {
-        g_closingWnd = w;
-        g_closingPid = GetWindowPid(w);
+    if (miniW && miniW != target) {
+        PostMessageW(miniW, WM_CLOSE, 0, 0);
+    }
+    if (PostMessageW(target, WM_CLOSE, 0, 0)) {
+        if (mainW) RemovePropW(mainW, HIDDEN_PROP);
+        g_mainHidden = NULL;
+        g_mainHiddenPid = 0;
+        g_hidePending = 0;
+        g_miniActive = FALSE;
+        g_miniOpenedFromTray = FALSE;
+        g_closingWnd = target;
+        g_closingPid = GetWindowPid(target);
         g_closingTicks = 40;
+        g_closingFallbackSent = FALSE;
+        DebugLog(L"QuitAppleMusic posted WM_CLOSE hwnd=0x%p pid=%u", (void*)target, (unsigned)g_closingPid);
     } else {
-        DestroyWindow(g_host);
+        g_quittingApple = FALSE;
+        g_closingRetries = 0;
+        DebugLog(L"QuitAppleMusic PostMessageW(WM_CLOSE) failed hwnd=0x%p", (void*)target);
     }
 }
 
@@ -1785,7 +1862,8 @@ static void ExecuteMenuCommand(UINT cmd) {
         DestroyWindow(g_host);
         break;
     case IDM_EXIT_BOTH:
-        ExitBoth();
+        g_closingRetries = 0;
+        QuitAppleMusic();
         break;
     }
 }
@@ -2241,6 +2319,235 @@ static void ShowTrayMenu(void) {
     DwmSetWindowAttribute(g_menuWnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
 }
 
+/* ---------- Lightweight Non-Activating Startup Status Toast ---------- */
+
+static HWND g_toastWnd = NULL;
+static HICON g_toastIcon = NULL;
+static int g_toastW = 0;
+static int g_toastH = 0;
+static UINT g_toastDpi = 96;
+static BOOL g_toastDark = FALSE;
+static LPCWSTR g_toastText = NULL;
+
+static int ScaleToastPx(int px) {
+    return MulDiv(px, (int)g_toastDpi, 96);
+}
+
+static void CloseStatusToast(void) {
+    if (g_host) KillTimer(g_host, TIMER_TOAST);
+    if (g_toastWnd && IsWindow(g_toastWnd)) {
+        DestroyWindow(g_toastWnd);
+    }
+    g_toastWnd = NULL;
+    if (g_toastIcon) {
+        DestroyIcon(g_toastIcon);
+        g_toastIcon = NULL;
+    }
+}
+
+static void PaintStatusToast(HWND w, HDC screenDC) {
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = g_toastW;
+    bi.bmiHeader.biHeight = -g_toastH;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    void *bits = NULL;
+    HDC memDC = CreateCompatibleDC(screenDC);
+    HBITMAP bmp = CreateDIBSection(screenDC, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!memDC || !bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        if (memDC) DeleteDC(memDC);
+        return;
+    }
+
+    HGDIOBJ oldBmp = SelectObject(memDC, bmp);
+    ZeroMemory(bits, (size_t)g_toastW * (size_t)g_toastH * 4);
+
+    int padX = ScaleToastPx(14);
+    int iconSz = ScaleToastPx(18);
+    int gap = ScaleToastPx(10);
+    int textLeft = padX + iconSz + gap;
+
+    GpBitmap *gdipBmp = NULL;
+    GpGraphics *g = NULL;
+    if (GdipCreateBitmapFromScan0(g_toastW, g_toastH, g_toastW * 4, 0x000E200B, bits, &gdipBmp) == 0 &&
+        gdipBmp && GdipGetImageGraphicsContext((GpImage*)gdipBmp, &g) == 0 && g) {
+        GdipGraphicsClear(g, g_toastDark ? 0xFF242424 : 0xFFF9F9F9);
+        GdipSetSmoothingMode(g, 4);
+        GdipSetTextRenderingHint(g, 3);
+
+        GpFontFamily *fam = NULL;
+        LPCWSTR uiFont = GetUiStrings()->fontName;
+        if (!uiFont || GdipCreateFontFamilyFromName(uiFont, NULL, &fam) != 0 || !fam) {
+            GdipCreateFontFamilyFromName(L"Segoe UI", NULL, &fam);
+        }
+        GpFont *font = NULL;
+        if (fam) {
+            GdipCreateFont(fam, (REAL)ScaleToastPx(13), 0, 2 /* UnitPixel */, &font);
+        }
+        GpStringFormat *fmt = NULL;
+        GdipCreateStringFormat(0, 0, &fmt);
+        if (fmt) {
+            GdipSetStringFormatAlign(fmt, 0);
+            GdipSetStringFormatLineAlign(fmt, 1);
+        }
+        GpSolidFill *brush = NULL;
+        GdipCreateSolidFill(g_toastDark ? 0xF5F5F5F5 : 0xEB1A1A1A, &brush);
+
+        if (font && brush && fmt && g_toastText) {
+            RectF tr = { (REAL)textLeft, 0.0f, (REAL)(g_toastW - textLeft - padX), (REAL)g_toastH };
+            GdipDrawString(g, g_toastText, -1, font, &tr, fmt, (GpBrush*)brush);
+        }
+
+        if (brush) GdipDeleteBrush((GpBrush*)brush);
+        if (fmt)   GdipDeleteStringFormat(fmt);
+        if (font)  GdipDeleteFont(font);
+        if (fam)   GdipDeleteFontFamily(fam);
+        GdipDeleteGraphics(g);
+    }
+    if (gdipBmp) GdipDisposeImage((GpImage*)gdipBmp);
+
+    if (g_toastIcon) {
+        DrawIconEx(memDC, padX, (g_toastH - iconSz) / 2, g_toastIcon, iconSz, iconSz, 0, NULL, DI_NORMAL);
+        /* Ensure opaque alpha across the DIB after GDI DrawIconEx */
+        DWORD *px = (DWORD*)bits;
+        size_t total = (size_t)g_toastW * (size_t)g_toastH;
+        for (size_t i = 0; i < total; i++) px[i] |= 0xFF000000u;
+    }
+
+    BitBlt(screenDC, 0, 0, g_toastW, g_toastH, memDC, 0, 0, SRCCOPY);
+    SelectObject(memDC, oldBmp);
+    DeleteObject(bmp);
+    DeleteDC(memDC);
+    (void)w;
+}
+
+static LRESULT CALLBACK ToastWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCCALCSIZE:
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(w, &ps);
+        PaintStatusToast(w, dc);
+        EndPaint(w, &ps);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+    case WM_RBUTTONUP:
+        CloseStatusToast();
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static void ShowStatusToast(void) {
+    CloseStatusToast();
+    RefreshUiLanguage();
+
+    g_toastDpi = GetDpiForWindow(g_host);
+    if (!g_toastDpi) g_toastDpi = 96;
+    g_toastDark = IsSystemDarkMode();
+    g_toastText = GetUiStrings()->msgRunningBg;
+    g_toastIcon = LoadAppleMusicTrayIcon();
+
+    int padX = ScaleToastPx(14);
+    int iconSz = ScaleToastPx(18);
+    int gap = ScaleToastPx(10);
+    int textW = ScaleToastPx(210);
+
+    HDC hdc = GetDC(NULL);
+    if (hdc) {
+        GpGraphics *g = NULL;
+        if (GdipCreateFromHDC(hdc, &g) == 0 && g) {
+            GdipSetTextRenderingHint(g, 3);
+            GpFontFamily *fam = NULL;
+            LPCWSTR uiFont = GetUiStrings()->fontName;
+            if (!uiFont || GdipCreateFontFamilyFromName(uiFont, NULL, &fam) != 0 || !fam) {
+                GdipCreateFontFamilyFromName(L"Segoe UI", NULL, &fam);
+            }
+            GpFont *font = NULL;
+            GpStringFormat *fmt = NULL;
+            if (fam) GdipCreateFont(fam, (REAL)ScaleToastPx(13), 0, 2, &font);
+            GdipCreateStringFormat(0, 0, &fmt);
+            if (font && fmt && g_toastText) {
+                RectF layout = { 0.0f, 0.0f, 1000.0f, 100.0f };
+                RectF tb = {0};
+                if (GdipMeasureString(g, g_toastText, -1, font, &layout, fmt, &tb, NULL, NULL) == 0) {
+                    textW = (int)(tb.Width + 0.99f) + ScaleToastPx(6);
+                }
+            }
+            if (fmt)  GdipDeleteStringFormat(fmt);
+            if (font) GdipDeleteFont(font);
+            if (fam)  GdipDeleteFontFamily(fam);
+            GdipDeleteGraphics(g);
+        }
+        ReleaseDC(NULL, hdc);
+    }
+
+    g_toastW = padX + iconSz + gap + textW + padX;
+    if (g_toastW < ScaleToastPx(220)) g_toastW = ScaleToastPx(220);
+    if (g_toastW > ScaleToastPx(460)) g_toastW = ScaleToastPx(460);
+    g_toastH = ScaleToastPx(44);
+
+    POINT zeroPt = { 0, 0 };
+    HMONITOR mon = MonitorFromPoint(zeroPt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    RECT monRc = { 0, 0, 1920, 1080 };
+    RECT workRc = { 0, 0, 1920, 1040 };
+    if (GetMonitorInfoW(mon, &mi)) {
+        monRc = mi.rcMonitor;
+        workRc = mi.rcWork;
+    }
+
+    int margin = ScaleToastPx(12);
+    int x = workRc.right - g_toastW - margin;
+    int posY = (workRc.top > monRc.top)
+        ? (workRc.top + margin)
+        : (workRc.bottom - g_toastH - margin);
+
+    g_toastWnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        TOAST_CLASS, L"",
+        WS_POPUP,
+        x, posY, g_toastW, g_toastH,
+        g_host, NULL, GetModuleHandleW(NULL), NULL);
+    if (!g_toastWnd) {
+        CloseStatusToast();
+        return;
+    }
+
+    BOOL noTrans = TRUE;
+    DwmSetWindowAttribute(g_toastWnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &noTrans, sizeof(noTrans));
+    BOOL cloak = TRUE;
+    DwmSetWindowAttribute(g_toastWnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+    DWORD darkAttr = g_toastDark ? 1 : 0;
+    DwmSetWindowAttribute(g_toastWnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkAttr, sizeof(darkAttr));
+    DWORD corner = 2; /* DWMWCP_ROUND */
+    DwmSetWindowAttribute(g_toastWnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    DWORD borderCol = g_toastDark ? 0x003D3D3D : 0x00D6D6D6;
+    DwmSetWindowAttribute(g_toastWnd, 34 /* DWMWA_BORDER_COLOR */, &borderCol, sizeof(borderCol));
+    MARGINS m = { -1, -1, -1, -1 };
+    DwmExtendFrameIntoClientArea(g_toastWnd, &m);
+
+    SetWindowPos(g_toastWnd, HWND_TOPMOST, x, posY, g_toastW, g_toastH,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    InvalidateRect(g_toastWnd, NULL, FALSE);
+    UpdateWindow(g_toastWnd);
+    DwmFlush();
+
+    cloak = FALSE;
+    DwmSetWindowAttribute(g_toastWnd, 13 /* DWMWA_CLOAK */, &cloak, sizeof(cloak));
+    SetTimer(g_host, TIMER_TOAST, 2500, NULL);
+}
+
 static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (g_taskbarCreated && msg == g_taskbarCreated) {
         g_miniTabHidden = FALSE;
@@ -2252,10 +2559,10 @@ static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
     switch (msg) {
     case WM_WAKE_LAUNCH:
-        if (!FindMainWindow() && !IsMiniValid()) {
-            LaunchAppleMusic();
-        } else {
+        if (g_mainHidden != NULL || IsMiniValid()) {
             ToggleMainWindow();
+        } else {
+            ShowStatusToast();
         }
         return 0;
 
@@ -2273,21 +2580,60 @@ static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_TIMER:
+        if (wp == TIMER_TOAST) {
+            CloseStatusToast();
+            return 0;
+        }
         if (wp == TIMER_MINI_WAIT) {
             MiniTick();
             return 0;
         }
         if (wp == TIMER_POLL) {
-            /* Handle coordinated exit */
+            /* Handle Apple Music quit while keeping the tray companion alive in background */
             if (g_closingWnd) {
                 if (!IsWindow(g_closingWnd) || GetWindowPid(g_closingWnd) != g_closingPid) {
                     g_closingWnd = NULL;
-                    ExitBoth();
+                    g_closingPid = 0;
+                    g_closingTicks = 0;
+                    g_closingFallbackSent = FALSE;
+
+                    HWND rem = FindMainWindow();
+                    if (!rem) {
+                        if (!IsMiniValid()) EnumWindows(ScanMiniProc, 0);
+                        rem = IsMiniValid() ? g_miniWnd : NULL;
+                    }
+                    if (rem && g_closingRetries < 3) {
+                        g_closingRetries++;
+                        QuitAppleMusic();
+                    } else {
+                        g_quittingApple = FALSE;
+                        g_closingRetries = 0;
+                        g_mainCached = NULL;
+                        g_mainCachedPid = 0;
+                        g_miniWnd = NULL;
+                        g_miniPid = 0;
+                        g_miniTabHidden = FALSE;
+                        g_lastReactivationPid = 0;
+                        RemoveTrayIcon();
+                        DebugLog(L"QuitAppleMusic complete; tray tool stays active");
+                    }
                     return 0;
                 }
                 if (g_closingTicks > 0 && --g_closingTicks == 0) {
                     g_closingWnd = NULL;
-                    DestroyWindow(g_host);
+                    g_closingPid = 0;
+                    g_quittingApple = FALSE;
+                    g_closingRetries = 0;
+                    g_closingFallbackSent = FALSE;
+                    DebugLog(L"QuitAppleMusic timed out; tray tool stays active");
+                } else if (g_closingTicks == 35 && !g_closingFallbackSent) {
+                    /* Fallback if a hidden/iconic main window ignored WM_CLOSE */
+                    g_closingFallbackSent = TRUE;
+                    if (IsWindow(g_closingWnd) && !IsMiniPlayerTitle(g_closingWnd)) {
+                        ShowWindowAsync(g_closingWnd, IsIconic(g_closingWnd) ? SW_RESTORE : SW_SHOW);
+                        PostMessageW(g_closingWnd, WM_CLOSE, 0, 0);
+                        DebugLog(L"QuitAppleMusic fallback restore+WM_CLOSE hwnd=0x%p", (void*)g_closingWnd);
+                    }
                 }
                 return 0;
             }
@@ -2384,7 +2730,7 @@ static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
 
             /* Minimize main window -> hide directly to tray */
-            if (g_restoreCooldown == 0 && g_miniWaitTicks == 0 && !g_exitingBoth) {
+            if (g_restoreCooldown == 0 && g_miniWaitTicks == 0 && !g_quittingApple) {
                 mainW = FindMainWindow();
                 if (mainW && IsIconic(mainW) && IsWindowVisible(mainW)) {
                     HideMainWindow(mainW);
@@ -2400,11 +2746,12 @@ static LRESULT CALLBACK HostWndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
         CloseCustomMenu();
+        CloseStatusToast();
         UnmaskMiniMain();
         RestoreMiniTab();
         KillTimer(w, TIMER_POLL);
         KillTimer(w, TIMER_MINI_WAIT);
-        if (!g_exitingBoth && g_mainHidden) {
+        if (!g_quittingApple && g_mainHidden) {
             RestoreMainWindow();
         }
         RemoveTrayIcon();
@@ -2460,6 +2807,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdLine, int show) {
     mwc.lpszClassName = MENU_CLASS;
     RegisterClassExW(&mwc);
 
+    WNDCLASSEXW twc;
+    ZeroMemory(&twc, sizeof(twc));
+    twc.cbSize = sizeof(twc);
+    twc.lpfnWndProc = ToastWndProc;
+    twc.hInstance = inst;
+    twc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    twc.lpszClassName = TOAST_CLASS;
+    RegisterClassExW(&twc);
+
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     if (!RegisterClassExW(&wc)) {
         if (gdiplusToken) GdiplusShutdown(gdiplusToken);
@@ -2480,6 +2836,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdLine, int show) {
     InitDebugLog();
     DebugLog(L"Started silent=%d", (int)silentStart);
 
+    if (!silentStart && !IsAppleMusicStoreInstalled() && !FindMainWindow()) {
+        DebugLog(L"Microsoft Store Apple Music not detected; exiting");
+        MessageBoxW(NULL, GetUiStrings()->errNotInstalled, APP_TITLE, MB_OK | MB_ICONWARNING);
+        DestroyWindow(g_host);
+        CloseDebugLog();
+        if (gdiplusToken) GdiplusShutdown(gdiplusToken);
+        if (SUCCEEDED(hrCo)) CoUninitialize();
+        CloseHandle(mutex);
+        return 0;
+    }
+
     if (!SetTimer(g_host, TIMER_POLL, 120, NULL)) {
         DestroyWindow(g_host);
         CloseDebugLog();
@@ -2489,9 +2856,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdLine, int show) {
         return 4;
     }
 
-    /* Unless launched with /silent (e.g. Windows startup), ensure Apple Music is open */
-    if (!silentStart && !FindMainWindow()) {
-        LaunchAppleMusic();
+    /* Show a brief non-intrusive status toast on manual launch (silent on Windows startup) */
+    if (!silentStart) {
+        ShowStatusToast();
     }
 
     MSG msg;

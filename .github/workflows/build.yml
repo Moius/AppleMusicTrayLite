@@ -38,6 +38,31 @@ jobs:
             AppleMusicTrayLite.exe
             SHA256.txt
 
+      - name: Extract release notes from tag
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $tag = $env:GITHUB_REF_NAME
+          $objType = (git cat-file -t "refs/tags/$tag" 2>$null)
+          $msg = ""
+          if ($objType -eq "tag") {
+            $raw = (git -c i18n.logOutputEncoding=utf-8 for-each-ref "refs/tags/$tag" --format="%(contents)") -join "`n"
+            $raw = $raw -replace '(?s)\r?\n?-----BEGIN PGP SIGNATURE-----.*$', ''
+            $msg = $raw.Trim()
+          }
+          if ($msg -and $msg -ne $tag) {
+            "has_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            $delim = "RELEASE_NOTES_$([Guid]::NewGuid().ToString('N'))"
+            "body<<$delim" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            $msg | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            $delim | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            "has_notes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -45,4 +70,5 @@ jobs:
           files: |
             AppleMusicTrayLite.exe
             SHA256.txt
-          generate_release_notes: true
+          body: ${{ steps.notes.outputs.body }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
